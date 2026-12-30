@@ -43,6 +43,19 @@ jobs:
             --triplet x64-windows-static \
             --x-install-root="$VCPKG_ROOT/installed"
 
+      - name: Pack vcpkg libraries
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -cf dist/vcpkg-x64-windows-static.tar -C "$VCPKG_ROOT/installed/x64-windows-static" include lib
+
+      - name: Upload vcpkg libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcpkg-x64-windows-static
+          path: dist/vcpkg-x64-windows-static.tar
+          if-no-files-found: error
+
       - name: Build librustdesk.dll
         shell: bash
         run: |
