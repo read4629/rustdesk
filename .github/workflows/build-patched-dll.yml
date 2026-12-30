@@ -46,18 +46,16 @@ jobs:
       - name: Collect MSVC CRT import libraries
         shell: pwsh
         run: |
-          $names = @('msvcp140.lib','msvcp140_1.lib','msvcp140_2.lib','vcruntime.lib','vcruntime140.lib',
-                     'concrt140.lib','msvcrt.lib','oldnames.lib','libcmt.lib','libcpmt.lib','libvcruntime.lib','libconcrt.lib')
           $dest = Join-Path $env:GITHUB_WORKSPACE 'crtlibs'
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          $roots = @(
-            'C:\Program Files\Microsoft Visual Studio',
-            'C:\Program Files (x86)\Microsoft Visual Studio',
-            'C:\Program Files (x86)\Windows Kits\10\Lib'
-          )
-          foreach ($n in $names) {
-            $hit = Get-ChildItem -Path $roots -Filter $n -Recurse -File -ErrorAction SilentlyContinue |
-                   Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          $wanted = @('msvcp140.lib','msvcp140_1.lib','msvcp140_2.lib','vcruntime.lib','vcruntime140.lib',
+                      'concrt140.lib','msvcrt.lib','oldnames.lib','libcmt.lib','libcpmt.lib','libvcruntime.lib',
+                      'libconcrt.lib','libucrt.lib','ucrt.lib')
+          $all = Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio','C:\Program Files (x86)\Windows Kits\10\Lib' -Filter '*.lib' -Recurse -File -ErrorAction SilentlyContinue
+          Write-Host "total libs found: $($all.Count)"
+          foreach ($n in $wanted) {
+            $hit = $all | Where-Object { $_.Name -eq $n -and $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if (-not $hit) { $hit = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1 }
             if ($hit) {
               Copy-Item $hit.FullName (Join-Path $dest $n)
               Write-Host "copied $n from $($hit.FullName)"
@@ -66,7 +64,11 @@ jobs:
             }
           }
           Get-ChildItem $dest | Format-Table Name,Length
-          if (-not (Test-Path (Join-Path $dest 'msvcp140.lib'))) { throw 'msvcp140.lib not found' }
+          if (-not (Test-Path (Join-Path $dest 'msvcp140.lib'))) {
+            Write-Host '--- lib names matching msvcp/vcruntime/ucrt ---'
+            $all | Where-Object { $_.Name -match 'msvcp|vcruntime|ucrt' } | Select-Object -First 60 | ForEach-Object { Write-Host $_.FullName }
+            throw 'msvcp140.lib not found'
+          }
 
       - name: Upload MSVC CRT import libraries
         uses: actions/upload-artifact@v4
