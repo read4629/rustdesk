@@ -48,29 +48,25 @@ jobs:
         run: |
           $names = @('msvcp140.lib','msvcp140_1.lib','msvcp140_2.lib','vcruntime.lib','vcruntime140.lib',
                      'concrt140.lib','msvcrt.lib','oldnames.lib','libcmt.lib','libcpmt.lib','libvcruntime.lib','libconcrt.lib')
-          $dest = "$env:GITHUB_WORKSPACE\crtlibs"
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'crtlibs'
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $dirs = @()
-          if ($inst) {
-            $vcRoot = Join-Path $inst "VC\Tools\MSVC"
-            if (Test-Path $vcRoot) {
-              $dirs += (Get-ChildItem $vcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName + "\lib\x64"
-            }
-          }
-          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib"
-          if (Test-Path $kits) {
-            $dirs += (Get-ChildItem $kits -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName + "\um\x64"
-          }
-          foreach ($d in $dirs) {
-            foreach ($n in $names) {
-              $p = Join-Path $d $n
-              if ((Test-Path $p) -and -not (Test-Path (Join-Path $dest $n))) { Copy-Item $p $dest }
+          $roots = @(
+            'C:\Program Files\Microsoft Visual Studio',
+            'C:\Program Files (x86)\Microsoft Visual Studio',
+            'C:\Program Files (x86)\Windows Kits\10\Lib'
+          )
+          foreach ($n in $names) {
+            $hit = Get-ChildItem -Path $roots -Filter $n -Recurse -File -ErrorAction SilentlyContinue |
+                   Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if ($hit) {
+              Copy-Item $hit.FullName (Join-Path $dest $n)
+              Write-Host "copied $n from $($hit.FullName)"
+            } else {
+              Write-Host "MISSING $n"
             }
           }
           Get-ChildItem $dest | Format-Table Name,Length
-          if (-not (Get-ChildItem $dest -Filter 'msvcp140.lib')) { throw "msvcp140.lib not found" }
+          if (-not (Test-Path (Join-Path $dest 'msvcp140.lib'))) { throw 'msvcp140.lib not found' }
 
       - name: Upload MSVC CRT import libraries
         uses: actions/upload-artifact@v4
