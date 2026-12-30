@@ -1,0 +1,56 @@
+name: Build patched librustdesk.dll
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - patch-oss-keyexchange
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    env:
+      VCPKG_ROOT: C:/vcpkg
+      VCPKG_BINARY_SOURCES: clear
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: C:/vcpkg
+          vcpkgGitCommitId: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+          doNotCache: true
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.75"
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache vcpkg installed
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: vcpkg-installed-${{ hashFiles('vcpkg.json') }}-v1
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        run: |
+          "$VCPKG_ROOT/vcpkg" install \
+            --triplet x64-windows-static \
+            --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build librustdesk.dll
+        shell: bash
+        run: |
+          cargo build --locked --release --lib --features flutter
+
+      - name: Upload DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: librustdesk-dll
+          path: target/release/librustdesk.dll
+          if-no-files-found: error

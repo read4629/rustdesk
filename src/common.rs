@@ -2298,6 +2298,11 @@ pub fn check_process(arg: &str, mut same_uid: bool) -> bool {
     false
 }
 
+// OSS hbbs (1.1.x) stays silent until the client speaks first instead of sending a
+// KeyExchange. A short wait lets `secure_tcp` fall back to the legacy rendezvous
+// protocol without blocking every logged-in connection for READ_TIMEOUT.
+const SECURE_TCP_LEGACY_TIMEOUT: u64 = 2_000;
+
 async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> ResultType<()> {
     // Skip additional encryption when using WebSocket connections (wss://)
     // as WebSocket Secure (wss://) already provides transport layer encryption.
@@ -2306,19 +2311,27 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
     if use_ws() {
         return Ok(());
     }
-    key_exchange(conn, key, log_on_success).await.map(|_| ())
+    key_exchange(conn, key, log_on_success, SECURE_TCP_LEGACY_TIMEOUT)
+        .await
+        .map(|_| ())
 }
 
 /// The server's key exchange on `conn`. `Ok(true)` once the stream is encrypted. `Ok(false)`
-/// when the server sent something else first, nothing parseable, or closed: `secure_tcp`
-/// tolerates that for servers from before the exchange, `secure_tcp_required` does not.
-async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool) -> ResultType<bool> {
+/// when the server sent something else first, nothing parseable, closed, or stayed silent
+/// within `wait_ms`: `secure_tcp` tolerates that for servers from before the exchange,
+/// `secure_tcp_required` does not.
+async fn key_exchange(
+    conn: &mut Stream,
+    key: &str,
+    log_on_success: bool,
+    wait_ms: u64,
+) -> ResultType<bool> {
     let rs_pk = get_rs_pk(key);
     let Some(rs_pk) = rs_pk else {
         bail!("Handshake failed: invalid public key from rendezvous server");
     };
-    match timeout(READ_TIMEOUT, conn.next()).await? {
-        Some(Ok(bytes)) => {
+    match timeout(wait_ms, conn.next()).await {
+        Ok(Some(Ok(bytes))) => {
             if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(&bytes) {
                 match msg_in.union {
                     Some(rendezvous_message::Union::KeyExchange(ex)) => {
@@ -2398,7 +2411,7 @@ pub async fn secure_tcp_required(conn: &mut Stream, key: &str) -> ResultType<()>
     if use_ws() {
         return Ok(());
     }
-    if key_exchange(conn, key, true).await? {
+    if key_exchange(conn, key, true, READ_TIMEOUT).await? {
         Ok(())
     } else {
         bail!("the rendezvous server did not complete the key exchange");
@@ -2515,7 +2528,39 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// Pins the compiled-in private server options and disables automatic software update
+// for this build. Server/relay/key go into OVERWRITE_SETTINGS (highest priority and
+// not savable via set_option, so the UI cannot change them); the update toggles are
+// forced off so the client never contacts the official update server. Combined with
+// the compiled-in RENDEZVOUS_SERVERS / RS_PUB_KEY constants this holds for every
+// process (tray UI, session, and the SYSTEM service), not just the option-aware ones.
+pub fn apply_pinned_options() {
+    const PINNED_ID_SERVER: &str = "223.93.142.251";
+    const PINNED_KEY: &str = "JbdGrn6XZvy3VaCGl11XmoRZz5EUpQ4mamfSftRhOHs=";
+    {
+        let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();
+        overwrite.insert(
+            "custom-rendezvous-server".to_string(),
+            PINNED_ID_SERVER.to_string(),
+        );
+        overwrite.insert("relay-server".to_string(), PINNED_ID_SERVER.to_string());
+        overwrite.insert("key".to_string(), PINNED_KEY.to_string());
+        // Auto download/install only runs when allow-* == "Y"; pin it off.
+        overwrite.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_string(), "N".to_string());
+    }
+    {
+        // The startup update check reads a local enable-* option, which defaults on
+        // (empty != "N"); force it off so nothing pings the official update server.
+        let mut local = config::OVERWRITE_LOCAL_SETTINGS.write().unwrap();
+        local.insert(keys::OPTION_ENABLE_CHECK_UPDATE.to_string(), "N".to_string());
+    }
+    crate::ui_interface::refresh_options();
+}
+
 pub fn load_custom_client() {
+    // Apply the compiled-in private server before any option is read, then keep the
+    // in-memory desktop option map in sync so using_public_server()/api derivation see it.
+    apply_pinned_options();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
